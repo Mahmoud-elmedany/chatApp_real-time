@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Private Chat</title>
+    <style>
+        body { font-family: sans-serif; max-width: 720px; margin: 20px auto; direction: ltr; }
+        #messages {
+            border: 1px solid #ddd;
+            height: 420px;
+            padding: 10px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .msg {
+            display: inline-block;
+            padding: 6px 10px;
+            margin: 6px 0;
+            border-radius: 8px;
+            max-width: 70%;
+            word-wrap: break-word;
+        }
+
+        .me {
+            background: #e6f7ff;
+            margin-left: auto;
+        }
+
+        .other {
+            background: #f5f5f5;
+            margin-right: auto;
+        }
+
+        .time {
+            display: block;
+            font-size: 11px;
+            color: #888;
+            margin-top: 4px;
+            text-align: right;
+        }
+
+        #controls { display: flex; gap: 8px; margin-top: 12px; }
+        input, button { padding: 10px; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+</head>
+<body>
+<h2>Private Chat</h2>
+<h3 id="chat-with"></h3>
+<h4 id="status">Offline</h4>
+
+<div id="messages"></div>
+
+<div id="typing-status" style="color: gray; font-style: italic; margin-top: 5px;"></div>
+<div id="controls">
+    <input type="text" id="content" placeholder="Type your message..." style="flex:1;" />
+    <button onclick="send()">Send</button>
+</div>
+
+<script>
+    let stompClient = null;
+    let connected = false;
+    let typingTimeout;
+
+    let me = localStorage.getItem('me');
+    let peer = localStorage.getItem('peer');
+
+    if (!me || !peer) {
+        alert("No user or chat selected. Please go back to the main page.");
+        window.location.href = "/login.html";
+    }
+
+    document.getElementById('chat-with').textContent = `Chatting with: ${peer}`;
+
+    document.getElementById("content").addEventListener("input", function () {
+        stompClient.send('/app/typing', {}, JSON.stringify({
+            from: me,
+            to: peer,
+            typing: true
+        }));
+
+        clearTimeout(typingTimeout);
+        typingTimeout = setTimeout(() => {
+            stompClient.send('/app/typing', {}, JSON.stringify({
+                from: me,
+                to: peer,
+                typing: false
+            }));
+        }, 200);
+    });
+
+    function appendMessage(sender, content, timestamp) {
+        const div = document.createElement('div');
+        div.className = 'msg ' + (sender === me ? 'me' : 'other');
+
+        const text = document.createElement('div');
+        text.textContent = content;
+
+        const time = document.createElement('span');
+        time.className = 'time';
+        time.textContent = new Date(timestamp).toLocaleTimeString('en-US', {
+            hour: '2-digit',
+            minute: '2-digit'
+        });
+
+        div.appendChild(text);
+        div.appendChild(time);
+        document.getElementById('messages').appendChild(div);
+        div.scrollIntoView();
+    }
+
+    function connect() {
+        if (connected) return;
+        const socket = new SockJS('/ws');
+        stompClient = Stomp.over(socket);
+        stompClient.connect({}, function(frame) {
+            connected = true;
+            stompClient.send('/app/status.update', {}, JSON.stringify({ username: me, online: true }));
+
+            stompClient.subscribe('/topic/status', function(message) {
+                const status = JSON.parse(message.body);
+                if (status.username === peer) {
+                    document.getElementById('status').textContent =
+                        status.online ? 'Online 🟢' : 'Offline ⚪';
+                }
+            });
+
+            stompClient.subscribe('/user/queue/messages', function(message) {
+                const payload = JSON.parse(message.body);
+                appendMessage(payload.senderUsername, payload.content, payload.timestamp);
+            });
+
+            let typingElement = null;
+
+            stompClient.subscribe('/user/queue/typing', function(message) {
+                const data = JSON.parse(message.body);
+                if (data.from === peer) {
+                    const messagesBox = document.getElementById('messages');
+                    if (data.typing) {
+                        if (!typingElement) {
+                            typingElement = document.createElement('div');
+                            typingElement.className = 'msg other';
+                            typingElement.style.fontStyle = 'italic';
+                            typingElement.style.color = 'gray';
+                            typingElement.textContent = `${data.from} is typing...`;
+                            messagesBox.appendChild(typingElement);
+                            typingElement.scrollIntoView();
+                        }
+                    } else {
+                        if (typingElement) {
+                            typingElement.remove();
+                            typingElement = null;
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    async function openChat() {
+        const res = await fetch('/api/chat/status?username=' + encodeURIComponent(peer));
+        if (res.ok) {
+            const data = await res.json();
+            const statusBox = document.getElementById('status');
+            if (data.online) {
+                statusBox.textContent = 'Online 🟢';
+            } else if (data.lastSeen) {
+                const time = new Date(data.lastSeen).toLocaleTimeString('en-US', {
+                    hour: '2-digit',
+                    minute: '2-digit'
+                });
+                statusBox.textContent = `Last seen: ${time}`;
+            }
+        }
+    }
+
+    async function loadHistory() {
+        document.getElementById('messages').innerHTML = '';
+        const res = await fetch('/api/chat/history?withUser=' + encodeURIComponent(peer));
+        if (res.ok) {
+            const msgs = await res.json();
+            msgs.forEach(m => {
+                appendMessage(m.sender.username, m.content, m.timestamp);
+            });
+        } else {
+            alert('Failed to load chat history.');
+        }
+    }
+
+    function send() {
+        const content = document.getElementById('content').value.trim();
+        if (!peer || !content) return;
+
+        const msg = {
+            receiverUsername: peer,
+            content: content
+        };
+        stompClient.send('/app/chat.send', {}, JSON.stringify(msg));
+        document.getElementById('content').value = '';
+    }
+
+    document.getElementById("content").addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            send();
+        }
+    });
+
+    window.addEventListener('beforeunload', function () {
+        if (stompClient && connected) {
+            stompClient.send('/app/status.update', {}, JSON.stringify({
+                username: me,
+                online: false
+            }));
+            stompClient.disconnect();
+        }
+    });
+
+    window.addEventListener('load', function() {
+        connect();
+        openChat();
+        loadHistory();
+    });
+</script>
+</body>
+</html>

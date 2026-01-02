@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Your Chats</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            max-width: 600px;
+            margin: 30px auto;
+            direction: ltr;
+        }
+
+        h2 {
+            text-align: center;
+        }
+
+        .chat-item {
+            padding: 12px;
+            border-bottom: 1px solid #ddd;
+            cursor: pointer;
+        }
+
+        .chat-item:hover {
+            background-color: #f9f9f9;
+        }
+
+        .chat-name {
+            font-weight: bold;
+        }
+
+        .chat-message {
+            color: #555;
+            margin-top: 4px;
+        }
+
+        .chat-status {
+            font-size: 12px;
+            color: gray;
+            margin-top: 2px;
+        }
+
+        #new-chat {
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        #new-chat input {
+            padding: 10px;
+            width: 70%;
+        }
+
+        #new-chat button {
+            padding: 10px;
+        }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+</head>
+<body>
+<h2>Your Chats</h2>
+
+<div id="new-chat">
+    <input type="text" id="new-peer" placeholder="Enter username to start chat" />
+    <button onclick="startNewChat()">Start Chat</button>
+</div>
+
+<div id="chat-list"></div>
+
+<script>
+    let me = localStorage.getItem('me');
+    if (!me) {
+        window.location.href = "/login.html";
+    }
+
+    let stompClient = null;
+    let connected = false;
+    const statusMap = {};
+    const messageMap = {};
+    const lastMessagesMap = {};
+
+    function startNewChat() {
+        const peer = document.getElementById('new-peer').value.trim();
+        if (!peer) {
+            alert("Please enter a username.");
+            return;
+        }
+        localStorage.setItem('peer', peer);
+        window.location.href = '/chat.html';
+    }
+
+    async function loadChats() {
+        const res = await fetch('/api/chat/list');
+        const chats = await res.json();
+
+        const list = document.getElementById('chat-list');
+        list.innerHTML = '';
+
+        for (const chat of chats) {
+            await addOrUpdateChatItem(chat.peerUsername, chat.lastMessage);
+        }
+    }
+
+    async function addOrUpdateChatItem(username, lastMessage) {
+        if (messageMap[username]) {
+            messageMap[username].textContent = lastMessage;
+            lastMessagesMap[username] = lastMessage;
+            return;
+        }
+
+        const statusRes = await fetch('/api/chat/status?username=' + encodeURIComponent(username));
+        let statusText = 'Offline ⚪';
+
+        if (statusRes.ok) {
+            const status = await statusRes.json();
+            if (status.online) {
+                statusText = 'Online 🟢';
+            } else if (status.lastSeen) {
+                const time = new Date(status.lastSeen).toLocaleTimeString('en-US', {
+                    hour: '2-digit',
+                    minute: '2-digit'
+                });
+                statusText = `Last seen: ${time}`;
+            }
+        }
+
+        const div = document.createElement('div');
+        div.className = 'chat-item';
+        div.onclick = () => {
+            localStorage.setItem('peer', username);
+            window.location.href = '/chat.html';
+        };
+
+        const name = document.createElement('div');
+        name.className = 'chat-name';
+        name.textContent = username;
+
+        const message = document.createElement('div');
+        message.className = 'chat-message';
+        message.textContent = lastMessage;
+
+        const status = document.createElement('div');
+        status.className = 'chat-status';
+        status.textContent = statusText;
+
+        messageMap[username] = message;
+        statusMap[username] = status;
+        lastMessagesMap[username] = lastMessage;
+
+        div.appendChild(name);
+        div.appendChild(message);
+        div.appendChild(status);
+        document.getElementById('chat-list').prepend(div);
+    }
+
+    function connectWebSocket() {
+        if (connected) return;
+        const socket = new SockJS('/ws');
+        stompClient = Stomp.over(socket);
+        stompClient.connect({}, function(frame) {
+            connected = true;
+
+            stompClient.send('/app/status.update', {}, JSON.stringify({ username: me, online: true }));
+
+            stompClient.subscribe('/topic/status',function(message) {
+                const status = JSON.parse(message.body);
+                const statusElement = statusMap[status.username];
+                if (statusElement) {
+                    if (status.online) {
+                        statusElement.textContent = 'Online 🟢';
+                    } else if (status.lastSeen) {
+                        const time = new Date(status.lastSeen).toLocaleTimeString('en-US', {
+                            hour: '2-digit',
+                            minute: '2-digit'
+                        });
+                        statusElement.textContent = `Last seen: ${time}`;
+                    } else {
+                        statusElement.textContent = 'Offline ⚪';
+                    }
+                }
+            });
+
+            stompClient.subscribe('/user/queue/typing', function(message) {
+                const data = JSON.parse(message.body);
+                const messageElement = messageMap[data.from];
+                if (messageElement) {
+                    if (data.typing) {
+                        messageElement.textContent = 'Typing... ✍️';
+                    } else {
+                        messageElement.textContent = lastMessagesMap[data.from] || '';
+                    }
+                }
+            });
+
+            stompClient.subscribe('/user/queue/messages', function(message) {
+                const payload = JSON.parse(message.body);
+                const sender = payload.senderUsername;
+                const content = payload.content;
+
+                if (messageMap[sender]) {
+                    messageMap[sender].textContent = content;
+                    lastMessagesMap[sender] = content;
+                } else {
+                    addOrUpdateChatItem(sender, content);
+                }
+            });
+        });
+    }
+
+    window.addEventListener('beforeunload', function () {
+        if (stompClient && connected) {
+            stompClient.send('/app/status.update', {}, JSON.stringify({
+                username: me,
+                online: false
+            }));
+            stompClient.disconnect();
+        }
+    });
+
+    window.addEventListener('load', function() {
+        connectWebSocket();
+        loadChats();
+    });
+</script>
+</body>
+</html>
