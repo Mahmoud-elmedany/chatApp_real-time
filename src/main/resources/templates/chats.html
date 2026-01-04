@@ -154,7 +154,7 @@
         document.getElementById('chat-list').prepend(div);
     }
 
-    function connectWebSocket() {
+    function connectWebSocket()     {
         if (connected) return;
         const socket = new SockJS('/ws');
         stompClient = Stomp.over(socket);

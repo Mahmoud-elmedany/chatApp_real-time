@@ -37,9 +37,11 @@ public class AuthController {
     @PostMapping("/register")
     public String register(@Valid RegisterRequest request, Model model)
     {
+        System.out.println(request.getUsername());
         try
         {
             userService.register(request.getUsername(), request.getPassword(), request.getEmail());
+
             return "redirect:/login";
         } catch (Exception e)
         {

@@ -6,7 +6,6 @@ import com.example.demo.model.TypingMessage;
 import com.example.demo.service.MessageService;
 import com.example.demo.service.OnlineUserService;
 import org.springframework.messaging.handler.annotation.MessageMapping;
-import org.springframework.messaging.handler.annotation.SendTo;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
@@ -21,14 +20,12 @@ public class WebSocketChatController {
         this.messagingTemplate = messagingTemplate;
         this.messageService = messageService;
     }
-    // Client sends to /app/chat.send
     @MessageMapping("/chat.send")
     public void processMessage(ChatMessageDto payload, Authentication auth) {
         System.out.println(payload.getSenderUsername()+"مش هيطبع اليوزر بتاع السيندر عشان انا مش باعته ولا هيعمل عليه بانندنج");
         // Enforce sender identity from session
         String sender = auth != null ? auth.getName() : payload.getSenderUsername();
         Message saved = messageService.saveMessage(sender, payload.getReceiverUsername(), payload.getContent());
-
         ChatMessageDto outbound = new ChatMessageDto();
         outbound.setSenderUsername(sender);
         outbound.setReceiverUsername(payload.getReceiverUsername());
